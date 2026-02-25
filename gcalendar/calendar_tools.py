@@ -535,6 +535,120 @@ async def get_events(
 
 
 @server.tool()
+@handle_http_errors("get_events_for_date", is_read_only=True, service_type="calendar")
+@require_google_service("calendar", "calendar_read")
+async def get_events_for_date(
+    service,
+    user_google_email: str,
+    date: str = "tomorrow",
+    calendar_id: str = "primary",
+    max_results: int = 25,
+    detailed: bool = False,
+) -> str:
+    """
+    Retrieves all events for a specific date from Google Calendar. Accepts natural date keywords
+    like 'today' or 'tomorrow', or a specific date in YYYY-MM-DD format.
+
+    Args:
+        user_google_email (str): The user's Google email address. Required.
+        date (str): The date to fetch events for. Use 'today', 'tomorrow', or a date in
+            YYYY-MM-DD format (e.g., '2026-02-26'). Defaults to 'tomorrow'.
+        calendar_id (str): The ID of the calendar to query. Use 'primary' for the user's
+            primary calendar. Defaults to 'primary'.
+        max_results (int): The maximum number of events to return. Defaults to 25.
+        detailed (bool): Whether to return detailed event information including description,
+            location, and attendees. Defaults to False.
+
+    Returns:
+        str: A formatted list of events for the specified date, or a message if no events found.
+    """
+    logger.info(
+        f"[get_events_for_date] Invoked. Email: '{user_google_email}', date: '{date}', calendar_id: '{calendar_id}'"
+    )
+
+    today = datetime.date.today()
+    if date.lower() == "today":
+        target_date = today
+    elif date.lower() == "tomorrow":
+        target_date = today + datetime.timedelta(days=1)
+    else:
+        try:
+            target_date = datetime.date.fromisoformat(date)
+        except ValueError:
+            return (
+                f"Invalid date format '{date}'. Use 'today', 'tomorrow', or YYYY-MM-DD (e.g., '2026-02-26')."
+            )
+
+    time_min = datetime.datetime(
+        target_date.year, target_date.month, target_date.day,
+        0, 0, 0, tzinfo=datetime.timezone.utc
+    ).isoformat().replace("+00:00", "Z")
+    time_max = datetime.datetime(
+        target_date.year, target_date.month, target_date.day,
+        23, 59, 59, tzinfo=datetime.timezone.utc
+    ).isoformat().replace("+00:00", "Z")
+
+    logger.info(
+        f"[get_events_for_date] Fetching events for {target_date}: timeMin={time_min}, timeMax={time_max}"
+    )
+
+    request_params = {
+        "calendarId": calendar_id,
+        "timeMin": time_min,
+        "timeMax": time_max,
+        "maxResults": max_results,
+        "singleEvents": True,
+        "orderBy": "startTime",
+    }
+    events_result = await asyncio.to_thread(
+        lambda: service.events().list(**request_params).execute()
+    )
+    items = events_result.get("items", [])
+
+    date_label = target_date.strftime("%A, %B %d, %Y")
+    if not items:
+        return f"No events found for {date_label} in calendar '{calendar_id}' for {user_google_email}."
+
+    event_details_list = []
+    for event in items:
+        summary = event.get("summary", "No Title")
+        start = event.get("start", {})
+        end = event.get("end", {})
+        start_str = start.get("dateTime", start.get("date", "N/A"))
+        end_str = end.get("dateTime", end.get("date", "N/A"))
+        html_link = event.get("htmlLink", "")
+
+        event_str = f"- {summary}\n  Start: {start_str}\n  End: {end_str}"
+        if html_link:
+            event_str += f"\n  Link: {html_link}"
+
+        if detailed:
+            description = event.get("description", "")
+            location = event.get("location", "")
+            attendees = event.get("attendees", [])
+            if description:
+                event_str += f"\n  Description: {description}"
+            if location:
+                event_str += f"\n  Location: {location}"
+            if attendees:
+                attendee_strs = [
+                    a.get("email", "Unknown") for a in attendees
+                ]
+                event_str += f"\n  Attendees: {', '.join(attendee_strs)}"
+
+        event_details_list.append(event_str)
+
+    text_output = (
+        f"Events for {date_label} in calendar '{calendar_id}' for {user_google_email} ({len(items)} event(s)):\n"
+        + "\n".join(event_details_list)
+    )
+    logger.info(
+        f"[get_events_for_date] Successfully retrieved {len(items)} events for {target_date}."
+    )
+    return text_output
+
+
+@server.tool()
 @handle_http_errors("create_event", service_type="calendar")
 @require_google_service("calendar", "calendar_events")
 async def create_event(
